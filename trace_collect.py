@@ -423,19 +423,3 @@ KEY, KEY4WAY = gen_key()
 
 iv_batch, pt_batch, ct_batch, trace_batch = capture_trace(
     KEY, count, batch_size, sample_size, filename=FILENAME)
-
-count = 150000
-sample_size = 12500
-batch_size = 5000
-
-seed = bytes([random.randint(0, 0xff) for i in range(24)])
-set_seed(seed)
-
-FILENAME = '/media/nice/HDD/trace/rasp-pi/05_capture_150k_rpi_aes_test_set_2_%s.h5' % (
-    time.ctime().replace(' ', '_').replace(':', '_'))
-
-
-KEY, KEY4WAY = gen_key()
-
-iv_batch, pt_batch, ct_batch, trace_batch = capture_trace(
-    KEY, count, batch_size, sample_size, filename=FILENAME)
