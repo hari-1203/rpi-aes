@@ -1,3 +1,4 @@
+#include "pico/rand.h"
 #include "pico/sha256.h"
 #include "pico/stdlib.h"
 
@@ -16,6 +17,25 @@
 #define SEED_LEN 24
 #define TRIGGER_PIN 10
 #define FULL_TRIGGER 14
+
+static uint8_t seed[SEED_LEN] = {0};
+static uint32_t counter = 0;
+
+// challenge AES uses 32-byte IV-related buffers and a 32-byte work buffer
+static uint8_t iv_public[32];
+static uint8_t iv_salt[32];
+static uint8_t workbuf[32];
+static uint8_t scratch_backup[2048];
+
+static uint8_t key4way[128] =
+    "\x80\x45\x56\xa0\x99\xec\x54\xe7\xf0\xb5\x09\xcc\x65\x40\x27\xf5\x87\xf7"
+    "\x77\xa6\x26\x57\x9d\xc4\xe4\x5a\xb1\x73\x7e\x15\xae\x9a\x17\x86\x1b\x04"
+    "\x77\xed\x6a\x25\x48\xe4\x79\xe5\xb0\xed\xa2\x35\x3a\xf3\xa0\x82\xca\x39"
+    "\xc1\x49\x80\xff\x7c\x41\x80\x34\x60\x6f\x1e\xa5\xb2\x19\x6e\xa2\xa5\x55"
+    "\x7a\xd5\x87\xbf\xe4\xbb\x2b\xe5\x31\x78\x80\x1e\x76\xe9\x58\x7a\x10\x36"
+    "\xea\x50\x86\x27\x59\x22\x4b\xd8\x9d\x71\x26\x6b\xd2\x7b\x3c\x13\x65\xa9"
+    "\xee\x56\xbd\x4e\x2b\xae\xe2\x30\xb9\x59\xe4\xe8\xdb\x49\xb0\x3c\x3d\x1b"
+    "\x70\xfc";
 
 extern void decrypt(uint8_t *key4way, uint8_t *IV_OTPsalt, uint8_t *IV_public,
                     uint8_t (*buf)[32], int nblk);
@@ -48,6 +68,24 @@ static void set_sha_input(uint8_t *buf, size_t len, const uint8_t *seed,
   }
 }
 
+void encode_4way(uint32_t *key, uint32_t *key4way) {
+
+  uint32_t k;
+  uint32_t share[4];
+
+  for (int i = 0; i < 8; i++) {
+    k = key[i];
+    share[0] = get_rand_32();
+    share[1] = get_rand_32();
+    share[2] = get_rand_32();
+    share[3] = k ^ share[0] ^ share[1] ^ share[2];
+
+    for (int j = 0; j < 4; j++) {
+      key4way[4 * i + j] = share[j];
+    }
+  }
+}
+
 #define TARGET_ROUND 1
 
 static uint8_t current_round = 1;
@@ -71,48 +109,49 @@ void trigger_down(void) {
   }
 }
 
+void print_bytestring(const uint8_t *buffer, size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    printf("%02x", buffer[i]);
+  }
+
+  printf(" ");
+}
+
+void decrypt_single_pt(uint8_t *key4way) {
+  uint8_t sha_in[32];
+  sha256_result_t digest;
+
+  uint32_t scratch_addr = 0x20081000;
+  uint32_t *scratch_ptr = (uint32_t *)scratch_addr;
+
+  set_sha_input(sha_in, sizeof(sha_in), seed, counter);
+  counter++;
+
+  sha256_hw_hash(sha_in, sizeof(sha_in), &digest);
+
+  memcpy(scratch_ptr, scratch_backup, 2048);
+  memset(iv_public, 0, sizeof(iv_public));
+  memset(iv_salt, 0, sizeof(iv_salt));
+  memset(workbuf, 0, sizeof(workbuf));
+
+  memcpy(iv_public, &digest.bytes[0], 16);
+  memcpy(workbuf, &digest.bytes[16], 16);
+
+  current_round = 1;
+
+  uint32_t irq_state = save_and_disable_interrupts();
+  gpio_put(FULL_TRIGGER, true);
+  decrypt(key4way, iv_salt, iv_public, (uint8_t (*)[32])workbuf, 1);
+  gpio_put(FULL_TRIGGER, false);
+  restore_interrupts(irq_state);
+
+  fwrite(workbuf, 1, 16, stdout);
+  fflush(stdout);
+}
+
 int main(void) {
   stdio_init_all();
   sleep_ms(2000);
-
-  // static uint8_t key4way[128] =
-  //     "\xe9\x40\x5d\x7d\x85\x4d\x0a\xe1\xfe\xa2\x81\x19\xf2\x92\x3d\x95\x39\xc9"
-  //     "\xff\xb2\x09\x5a\x6f\xc4\x2f\xe1\x30\x8f\x0a\xb8\xd1\x47\xd4\x39\xed\xe1"
-  //     "\xb9\xbb\x77\xf4\x94\xd6\x22\x6c\xd2\x27\x16\x89\xbc\x19\xb2\x57\xd7\x43"
-  //     "\x51\x80\xb6\x29\x4d\x02\x58\x0e\xd9\x54\x8c\xad\xf5\x52\x80\x5c\x82\x11"
-  //     "\xae\xd1\xa5\x19\xbd\x15\xfe\x5d\xc6\xcc\x52\xed\xc8\x32\xca\x52\xa5\x04"
-  //     "\xef\xda\x90\x9b\x7f\xb2\xfe\x49\x42\x18\x9c\x87\xd8\xb2\x3a\x54\x86\xa1"
-  //     "\x75\x02\x0c\xa8\x7d\xfa\xde\xd4\x8f\x58\x9a\x96\xde\x45\xdb\x65\x25\xf3"
-  //     "\x40\xd3";
-
-  static uint8_t train_key4way[128] =
-      "\x80\x45\x56\xa0\x99\xec\x54\xe7\xf0\xb5\x09\xcc\x65\x40\x27\xf5\x87\xf7"
-      "\x77\xa6\x26\x57\x9d\xc4\xe4\x5a\xb1\x73\x7e\x15\xae\x9a\x17\x86\x1b\x04"
-      "\x77\xed\x6a\x25\x48\xe4\x79\xe5\xb0\xed\xa2\x35\x3a\xf3\xa0\x82\xca\x39"
-      "\xc1\x49\x80\xff\x7c\x41\x80\x34\x60\x6f\x1e\xa5\xb2\x19\x6e\xa2\xa5\x55"
-      "\x7a\xd5\x87\xbf\xe4\xbb\x2b\xe5\x31\x78\x80\x1e\x76\xe9\x58\x7a\x10\x36"
-      "\xea\x50\x86\x27\x59\x22\x4b\xd8\x9d\x71\x26\x6b\xd2\x7b\x3c\x13\x65\xa9"
-      "\xee\x56\xbd\x4e\x2b\xae\xe2\x30\xb9\x59\xe4\xe8\xdb\x49\xb0\x3c\x3d\x1b"
-      "\x70\xfc";
-
-  static uint8_t test_key4way[128] =
-      "\xfd\x77\x90\xaa\x78\x27\x78\x2c\x1b\xb9\x9b\x29\x51\xc3\xe4\xa3\x65\x82"
-      "\x65\xe6\xf5\x4b\x3d\x60\x79\x4a\x8d\x36\x74\x8c\x3b\x19\x81\x52\x76\x9c"
-      "\xe6\x7b\x28\x40\xe1\xb7\xda\x75\x86\x4a\x30\x58\x9d\x0f\xbd\x72\x13\xbf"
-      "\x37\x05\xdc\x01\xc4\xc9\xa1\xf5\x6d\x57\x4d\xd0\x94\xb9\x48\xd5\xee\x3f"
-      "\xb0\x70\xa2\x93\x5f\xbf\x74\x6e\xfe\x38\x4c\x29\xb6\xc3\xb1\x3a\x24\x57"
-      "\x23\xba\x17\xf5\x7d\xe5\x9c\xfe\x41\x99\x55\x57\xf8\x1e\x1a\x27\x55\xb8"
-      "\xd7\x55\x7d\x1b\xea\xd0\xe6\x19\x43\x6b\x7c\x19\xa6\xdd\x9f\x23\xcd\xa1"
-      "\x27\xac";
-
-  static uint8_t seed[SEED_LEN] = {0};
-  static uint32_t counter = 0;
-
-  // challenge AES uses 32-byte IV-related buffers and a 32-byte work buffer
-  static uint8_t iv_public[32];
-  static uint8_t iv_salt[32];
-  static uint8_t workbuf[32];
-  static uint8_t scratch_backup[2048];
 
   uint32_t scratch_addr = 0x20081000;
   uint32_t *scratch_ptr = (uint32_t *)scratch_addr;
@@ -132,14 +171,30 @@ int main(void) {
     char cmd = getchar();
 
     if (cmd == 'S') {
+
       // set 24-byte seed
       printf("O");
       readuart(seed, SEED_LEN);
       counter = 0;
       printf("K");
+
     } else if (cmd == 'K') {
-      readuart(test_key4way, 128);
-      printf("OK");
+
+      uint8_t sha_in[32];
+      sha256_result_t digest;
+
+      set_sha_input(sha_in, sizeof(sha_in), seed, counter);
+      counter++;
+
+      sha256_hw_hash(sha_in, sizeof(sha_in), &digest);
+      uint8_t random_key4way[128];
+
+      encode_4way((uint32_t *)digest.bytes, (uint32_t *)key4way);
+
+      fwrite(digest.bytes, 1, sizeof(digest.bytes), stdout);
+      fwrite(key4way, 1, sizeof(key4way), stdout);
+      fflush(stdout);
+
     } else if (cmd == 'P') {
 
       uint8_t sha_in[32];
@@ -150,6 +205,11 @@ int main(void) {
       fflush(stdout);
 
     } else if (cmd == 'E') {
+
+      decrypt_single_pt(key4way);
+
+    } else if (cmd == 'R') {
+
       uint8_t sha_in[32];
       sha256_result_t digest;
 
@@ -157,25 +217,11 @@ int main(void) {
       counter++;
 
       sha256_hw_hash(sha_in, sizeof(sha_in), &digest);
+      uint8_t random_key4way[128];
 
-      memcpy(scratch_ptr, scratch_backup, 2048);
-      memset(iv_public, 0, sizeof(iv_public));
-      memset(iv_salt, 0, sizeof(iv_salt));
-      memset(workbuf, 0, sizeof(workbuf));
+      encode_4way((uint32_t *)digest.bytes, (uint32_t *)random_key4way);
 
-      memcpy(iv_public, &digest.bytes[0], 16);
-      memcpy(workbuf, &digest.bytes[16], 16);
-
-      current_round = 1;
-
-      uint32_t irq_state = save_and_disable_interrupts();
-      gpio_put(FULL_TRIGGER, true);
-      decrypt(test_key4way, iv_salt, iv_public, (uint8_t (*)[32])workbuf, 1);
-      gpio_put(FULL_TRIGGER, false);
-      restore_interrupts(irq_state);
-
-      fwrite(workbuf, 1, 16, stdout);
-      fflush(stdout);
+      decrypt_single_pt(random_key4way);
     }
   }
 }

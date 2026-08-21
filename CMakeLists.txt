@@ -40,6 +40,7 @@ target_compile_definitions(pico_usb_serial_blink PRIVATE
 target_link_libraries(pico_usb_serial_blink PRIVATE
     pico_stdlib
     pico_sha256
+    pico_rand
     hardware_pio
 )
 

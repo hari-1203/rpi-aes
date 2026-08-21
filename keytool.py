@@ -31,10 +31,10 @@ import argparse
 from functools import reduce
 from typing import List, Tuple
 
-WORD   = 4   # bytes
-WORDS  = 8   # words in the 256‑bit key
+WORD = 4   # bytes
+WORDS = 8   # words in the 256‑bit key
 SHARES = 4   # split count
-BLOCK  = 64  # bytes per ½ key layout
+BLOCK = 64  # bytes per ½ key layout
 
 
 # ---------- helpers ---------------------------------------------------------
@@ -75,7 +75,7 @@ def encode(key_hex: str) -> Tuple[bytes, bytes]:
     share_words: List[bytes] = []
     # Process each 32‑bit word of the key separately
     for i in range(0, len(key), WORD):
-        k_word = key[i : i + WORD]               # original word K
+        k_word = key[i: i + WORD]               # original word K
         a = os.urandom(WORD)
         b = os.urandom(WORD)
         c = os.urandom(WORD)
@@ -99,7 +99,8 @@ def decode(blocks_hex: List[str]) -> bytes:
         raise ValueError("Blocks must be valid hexadecimal.")
 
     if len(block0) != BLOCK or len(block1) != BLOCK:
-        raise ValueError("Each block must be exactly 64 bytes (128 hex characters).")
+        raise ValueError(
+            "Each block must be exactly 64 bytes (128 hex characters).")
 
     share_data = block0 + block1                 # 128 bytes, interleaved
     key_words: List[bytes] = []
@@ -107,10 +108,10 @@ def decode(blocks_hex: List[str]) -> bytes:
     # Every 16 bytes = four 32‑bit shares for one key word
     for i in range(0, len(share_data), WORD * SHARES):
         a, b, c, d = (
-            share_data[i + 0 : i + WORD],
-            share_data[i + WORD : i + 2 * WORD],
-            share_data[i + 2 * WORD : i + 3 * WORD],
-            share_data[i + 3 * WORD : i + 4 * WORD],
+            share_data[i + 0: i + WORD],
+            share_data[i + WORD: i + 2 * WORD],
+            share_data[i + 2 * WORD: i + 3 * WORD],
+            share_data[i + 3 * WORD: i + 4 * WORD],
         )
         key_words.append(xor_reduce([a, b, c, d]))
 
@@ -120,7 +121,8 @@ def decode(blocks_hex: List[str]) -> bytes:
 # ---------- CLI -------------------------------------------------------------
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="4‑way XOR secret‑sharing tool")
+    parser = argparse.ArgumentParser(
+        description="4‑way XOR secret‑sharing tool")
     parser.add_argument(
         "-c",
         "--c-array",
